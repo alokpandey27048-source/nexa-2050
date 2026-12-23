@@ -23,3 +23,8 @@ PowerShell: $env:ADMIN_PASSWORD='apna-lamba-password'
    AI ke liye ANTHROPIC_API_KEY (optional, paid). Bina key ke FAQ bot chalega.
 
 Note: Render free plan par SQLite data restart ya redeploy par mit jata hai.
+
+## Optional settings (Render > Environment)
+- DATABASE_URL: naya Neon PostgreSQL database (HASDEO wala mat lagao). Isse data permanent rahta hai.
+- RESEND_API_KEY + OWNER_EMAIL: support email (OWNER_EMAIL = Resend account wala email).
+- ANTHROPIC_API_KEY: asli AI jawab (paid).

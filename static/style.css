@@ -36,3 +36,25 @@ input:focus,textarea:focus{border-color:var(--a);box-shadow:0 0 12px var(--a)}op
 #toast{position:fixed;top:40px;left:50%;translate:-50% -200px;background:#111a3a;color:#fff;border:1px solid #21e6ff;padding:12px 20px;border-radius:14px;transition:.4s;z-index:9;max-width:90vw}#toast.show{translate:-50% 0}
 #announce{max-width:948px;margin:0 auto 12px;padding:10px 16px;border:1px solid var(--a);border-radius:12px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* royal cards */
+.card{position:relative;overflow:hidden;gap:6px}.card::after{content:'';position:absolute;inset:-60%;background:linear-gradient(115deg,transparent 42%,rgba(255,255,255,.35) 50%,transparent 58%);animation:shine 4s ease-in-out infinite;pointer-events:none}
+@keyframes shine{0%{translate:-55% 0}60%,100%{translate:55% 0}}.chip{width:42px;height:30px;border-radius:7px;background:linear-gradient(135deg,#f8e3a1,#b8862b)}.between{justify-content:space-between}.card .num{font-size:clamp(14px,4.6vw,20px)}
+.card.heritage{background-image:linear-gradient(130deg,#071827,#0f2d4d,#d6b36a,#071827)}.card.luxury{background-image:linear-gradient(130deg,#1c1917,#78350f,#d97706,#1c1917)}.card.infinity{background-image:linear-gradient(130deg,#0ea5c6,#6d28d9,#111827,#0ea5c6)}.card.elite{background-image:linear-gradient(130deg,#3b0764,#be185d,#0f172a,#3b0764)}.card.diamond{background-image:linear-gradient(130deg,#155e75,#67e8f9,#1e3a8a,#155e75)}.card.platinum{background-image:linear-gradient(130deg,#374151,#cbd5e1,#111827,#374151)}
+/* liquid chrome title, 3D orb, marquee */
+.hero h1{background-image:linear-gradient(100deg,#21e6ff,#fff 20%,#a855ff 40%,#ff4ecd 55%,#ffd56a 70%,#21e6ff);filter:drop-shadow(0 0 18px rgba(140,90,255,.55))}
+.orb3d{width:130px;height:130px;margin:0 auto 24px;position:relative;transform-style:preserve-3d;animation:spin 9s linear infinite;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,#21e6ff 15%,#6d28d9 55%,transparent 72%)}
+.orb3d i{position:absolute;inset:-12px;border:2px solid var(--a);border-radius:50%;box-shadow:0 0 16px var(--a)}.orb3d i:nth-child(1){transform:rotateX(72deg)}.orb3d i:nth-child(2){transform:rotateY(70deg);border-color:var(--b)}.orb3d i:nth-child(3){transform:rotateX(60deg) rotateY(50deg);border-color:#ff4ecd}
+@keyframes spin{to{transform:rotateY(360deg) rotateZ(360deg)}}
+.marquee{overflow:hidden;white-space:nowrap;margin:30px 0;padding:12px 0;border-block:1px solid var(--line);font-weight:800;letter-spacing:4px}.marquee div{display:inline-block;animation:slide 18s linear infinite}@keyframes slide{to{transform:translateX(-50%)}}
+/* motion */
+.page{animation:page .5s cubic-bezier(.2,.8,.2,1)}@keyframes page{from{opacity:0;transform:perspective(900px) rotateX(10deg) translateY(30px);filter:blur(8px)}}
+.glass{position:relative;transition:transform .3s,box-shadow .3s,border-color .3s}.glass:hover{transform:translateY(-5px);border-color:var(--a);box-shadow:0 16px 40px rgba(80,60,255,.3)}
+@supports (animation-timeline:view()){.grid>.glass{animation:rise both;animation-timeline:view();animation-range:entry 0% entry 45%}}
+.service{cursor:pointer;text-align:center}.icon{font-size:40px;animation:float 3s ease-in-out infinite}
+.rings{display:flex;justify-content:space-around;flex-wrap:wrap;text-align:center}.qr{display:block;width:180px;margin:auto;background:#fff;border-radius:12px;padding:6px}
+a{color:var(--a)}a.btn{color:#fff}
+#glow{position:fixed;left:-200px;top:-200px;width:400px;height:400px;border-radius:50%;background:radial-gradient(circle,rgba(110,80,255,.18),transparent 65%);pointer-events:none;z-index:-1}
+.ripple{position:fixed;width:14px;height:14px;margin:-7px;border-radius:50%;border:2px solid var(--a);pointer-events:none;z-index:20;animation:rip .7s ease-out forwards}@keyframes rip{to{transform:scale(7);opacity:0}}
+#intro{position:fixed;inset:0;z-index:30;background:#04040f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;pointer-events:none;animation:gone .5s 1.4s forwards}#intro b{font-size:56px;letter-spacing:16px;color:#21e6ff;text-shadow:0 0 30px #21e6ff}#intro i{height:3px;width:220px;background:linear-gradient(90deg,#21e6ff,#a855ff);transform-origin:left;animation:load 1.3s both}
+@keyframes load{from{transform:scaleX(0)}}@keyframes gone{to{opacity:0;visibility:hidden;transform:scale(1.3)}}
+@media(prefers-reduced-motion:reduce){#intro{display:none}*{animation:none!important}}

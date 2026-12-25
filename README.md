@@ -8,7 +8,7 @@
 - SECRET_KEY: long random text
 - ADMIN_PASSWORD: 10+ characters (admin portal: your-site/admin)
 - DATABASE_URL (recommended): free Neon PostgreSQL link. Without it accounts are erased on redeploy or restart.
-- GEMINI_API_KEY (recommended, has a free tier): real AI chat in any language, AI ticket replies, more site languages.
+- GEMINI_API_KEY (recommended, has a free tier): all-round AI chat (banking first, plus studies, writing, coding, general questions) in any language, AI ticket replies, more site languages.
   Get it from Google AI Studio (aistudio.google.com) > Get API key. On the free tier Google may use chats to improve its products.
 - GEMINI_MODEL (optional): defaults to gemini-3.5-flash-lite
 - ANTHROPIC_API_KEY (optional, paid): alternative to Gemini

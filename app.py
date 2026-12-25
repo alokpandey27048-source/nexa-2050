@@ -511,16 +511,23 @@ LANG_NAMES = {"english":"English","angrezi":"English","इंग्लिश":"E
     "arabic":"Arabic","german":"German","italian":"Italian","portuguese":"Portuguese","russian":"Russian","chinese":"Chinese",
     "japanese":"Japanese","korean":"Korean"}
 
-def asked_language(msg):
-    """Language the customer asks to switch to, or None."""
-    low = msg.lower().strip(" .!?")
+def asked_language(msg, loose=False):
+    """Language the customer wants the chat switched to, or None. "How do you say X in Hindi" is not a switch.
+    loose: without an AI key any "in hindi" can only mean "answer me in Hindi"."""
+    low = " ".join(msg.lower().split()).strip(" .!?।")
     for word, name in LANG_NAMES.items():
         if word not in low:
             continue
         w = re.escape(word)
-        if (low == word or re.search(r"\b(speak|talk|reply|answer|chat|respond|switch|change|continue)\b.*" + w, low)
-                or re.search(r"\bin " + w + r"\b", low)
-                or re.search(w + r"\s*(me|mein|mai|main|में|मे)\s*(baat|bolo|bol|jawab|reply|likho|samjha|batao|बात|बोलो|जवाब)", low)):
+        patterns = (
+            r"^(?:in )?%s(?: please| pls| only)?$",
+            r"^(?:(?:please|pls|ok|okay|hey|now) )*(?:(?:can|could|will|would|do) you )?(?:please )?"
+            r"(?:speak|talk|reply|answer|chat|respond|continue)(?: to me| with me)?(?: only)?(?: in| using)? %s"
+            r"(?: please| pls| only| now| from now on| language)*$",
+            r"^(?:please )?(?:switch|change)(?: the| your| chat)?(?: language)?(?: back)?(?: to| into) %s(?: please)?$",
+            r"%s (?:me|mein|mai|main|में|मे) (?:hi )?(?:baat|bolo|bol|jawab|reply|batao|bataiye|samjhao|samjhaiye|बात|बोलो|जवाब|बताओ|बताइए|समझाओ)"
+            r"(?: karo| kar| kare| karna| do| de| dijiye| kijiye| करो| करें| दो| दीजिए)?(?: please| na| naa)?$")
+        if any(re.search(p % w, low) for p in patterns) or (loose and re.search(r"\bin " + w + r"\b", low)):
             return name
     return None
 
@@ -590,6 +597,10 @@ FALLBACK = ("I am not fully sure about that. Try asking about transfers, cards, 
             "इसका पक्का उत्तर मेरे पास नहीं है। ट्रांसफ़र, कार्ड, जमा या बिल के बारे में पूछिए, या owner को भेजिए।")
 SWITCHED = ("Sure, I will reply in English.", "Theek hai, ab main Hinglish me baat karunga.", "ठीक है, अब मैं हिंदी में बात करूँगा।")
 
+BUSY = ("I could not get an AI answer just now. Please try again in a minute, or ask it another way.",
+        "Abhi AI se jawab nahi mil paya. Ek minute baad ya dusre tarike se poochiye.",
+        "अभी AI से उत्तर नहीं मिल पाया। एक मिनट बाद या दूसरे तरीके से पूछिए।")
+
 def ai_key():
     return os.environ.get("GEMINI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
 
@@ -627,20 +638,30 @@ def ask_ai(msg, lang, ai_only=False, history=()):
     known = [dict(r) for r in q("SELECT question,answer FROM knowledge ORDER BY id DESC LIMIT 50").fetchall()]
     for k in [] if ai_only else known:  # owner-taught answers win
         w = words_of(k["question"])
-        if w and len(w & words_of(msg)) / len(w) >= 0.75:
+        if w and len(w & words_of(msg)) / len(w) >= 0.75 and len(words_of(msg)) <= len(w) + 5:  # not inside a long unrelated question
             return k["answer"], False
     if ai_key():
-        system = ("You are NEXA AI, the friendly assistant of NEXA 2050, an educational DEMO bank with no real money. "
-                  "Features: dashboard, 100+ services, deposit, withdraw, transfer by the receiver's 4-digit code "
-                  "plus your own secret PIN, demo bills and recharges with card cashback, savings goals, six royal card themes, freeze, QR, "
-                  "history CSV, EMI and SIP calculators, gold/silver/currency rates, support requests, recovery code for a forgotten password. "
-                  "You may also answer general questions helpfully. Always reply in " + lang + ", whatever language the customer types, "
-                  "unless they ask you to change it. Keep replies short. Never ask for passwords, PINs, OTPs or real bank details. "
-                  "Owner-provided facts: " + json.dumps(known, ensure_ascii=False)[:4000])
+        system = (
+            "You are NEXA AI, an all-round assistant built into NEXA 2050, an educational DEMO bank with no real money. "
+            "Banking comes first: for anything about this site or about money, answer with extra care and point to the right screen. "
+            "You also help fully with anything else: studies, maths, science, coding, writing, translation, ideas, health basics, "
+            "travel, cooking, general knowledge and casual chat. Do not steer unrelated questions back to banking. "
+            "Answer simple questions briefly and give complete, step-by-step answers when the task needs it. "
+            "The chat shows plain text only, so do not use markdown symbols such as ** or #. Use short lines, numbers or • for lists. "
+            "You cannot browse the internet: say so when asked for today's news, weather, scores or prices. "
+            "You cannot see this customer's account or move money. "
+            "Site features: dashboard, 100+ services, deposit, withdraw, transfer by the receiver's 4-digit code plus your own secret PIN, "
+            "demo bills and recharges with card cashback, savings goals, six royal cards, card freeze, QR, history CSV, "
+            "EMI and SIP calculators, gold, silver and currency rates on the Insights page, support requests, "
+            "recovery code for a forgotten password. "
+            "Today is " + datetime.now(IST).strftime("%A, %d %B %Y") + " in India. "
+            "Always reply in " + lang + ", whatever language the customer types, unless they ask you to change it. "
+            "Never ask for passwords, PINs, OTPs or real bank details. "
+            "Owner-provided facts: " + json.dumps(known, ensure_ascii=False)[:4000])
         turns = list(history) + [(True, msg)]
         while turns and not turns[0][0]:
             turns.pop(0)
-        answer = llm(system, turns)
+        answer = llm(system, turns, 2000, 25)
         if answer:
             return answer, False
     if ai_only:
@@ -658,25 +679,26 @@ def ask_ai(msg, lang, ai_only=False, history=()):
             best, score = answers, hits
     if best:
         return best[i], False
-    return FALLBACK[i], True
+    return (BUSY if ai_key() else FALLBACK)[i], True
 
 @app.post("/api/chat")
 def chat():
     limit("chat", 30, 300)
     d = body()
-    msg = text(d, "message", 1, 400)
+    msg = text(d, "message", 1, 2000)
     lang = d.get("lang") if d.get("lang") in LANG_NAMES.values() else "English"
-    wanted = asked_language(msg)
+    wanted = asked_language(msg, loose=not ai_key())
     if wanted:
         lang = wanted
         if not ai_key() and lang not in OFFLINE:
             return jsonify(reply="Full %s chat needs an AI key to be added by the owner. I can reply in English, Hindi or Hinglish for now." % lang,
                            escalate=False, lang="English")
-        if len(msg.split()) <= 6:
+        explain = ai_key() and d.get("history") and re.search("batao|bataiye|samjha|बताओ|बताइए|समझा", msg.lower())
+        if len(msg.split()) <= 6 and not explain:  # "hindi me samjhao" means: explain the last answer
             reply = SWITCHED[OFFLINE[lang]] if lang in OFFLINE else llm(
                 "Confirm in one short sentence, written in %s, that you will now chat in %s." % (lang, lang), [(True, msg)])
             return jsonify(reply=reply or "OK, %s." % lang, escalate=False, lang=lang)
-    history = [(bool(h.get("me")), str(h.get("t", ""))[:600]) for h in (d.get("history") or [])[-8:] if isinstance(h, dict) and h.get("t")]
+    history = [(bool(h.get("me")), str(h.get("t", ""))[:1000]) for h in (d.get("history") or [])[-8:] if isinstance(h, dict) and h.get("t")]
     reply, escalate = ask_ai(msg, lang, history=history)
     return jsonify(reply=reply, escalate=escalate, lang=lang)
 

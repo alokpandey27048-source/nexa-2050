@@ -53,5 +53,6 @@
 .still .draw,.still .spark,.still .donut svg,.still .gauge .val{animation:none}
 .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}
 .goal{margin-bottom:12px}.goal>div:first-child{display:flex;justify-content:space-between;gap:8px;overflow-wrap:anywhere}
+#homelog,#pagelog{max-height:60vh}
 @media(max-width:1100px){.s3{grid-column:span 6}}
 @media(max-width:800px){.s3{grid-column:span 6}.solid:before,.solid:after{width:260px}.solid:before{left:-130px}.solid:after{right:-130px}.cols>.s3{grid-column:span 6}.kpi .ki{display:none}.kpi .big{font-size:17px}}

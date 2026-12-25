@@ -208,7 +208,7 @@ def home():
 
 @app.get("/api/state")
 def state():
-    out = {"ai": bool(os.environ.get("ANTHROPIC_API_KEY")), "cashback": CASHBACK, "maintenance": setting("maintenance") == "1", "announcement": setting("announcement"),
+    out = {"ai": bool(ai_key()), "cashback": CASHBACK, "maintenance": setting("maintenance") == "1", "announcement": setting("announcement"),
            "signup_off": setting("signup_off") == "1", "admin": bool(session.get("admin")), "user": None}
     u = q("SELECT * FROM users WHERE id=?", session.get("uid")).fetchone()
     if u and not u["blocked"] and not out["maintenance"] and setting("login_off") != "1":
@@ -394,7 +394,7 @@ def public_support():
 @app.post("/api/translate")
 def translate():
     limit("translate", 30, 600)
-    d, key = body(), os.environ.get("ANTHROPIC_API_KEY")
+    d, key = body(), ai_key()
     lang, items = str(d.get("lang", "")), d.get("strings")
     if not key or not re.fullmatch(r"[A-Za-z ]{3,20}", lang) or not isinstance(items, list):
         return jsonify(strings=None)
@@ -403,15 +403,10 @@ def translate():
     saved = setting(cache_key)
     if saved:
         return jsonify(strings=json.loads(saved))
-    payload = {"model": os.environ.get("AI_MODEL", "claude-haiku-5-5"), "max_tokens": 8000,
-               "system": "Translate each string of the JSON array (banking website UI) into %s. Keep numbers, "
-                         "currency symbols and brand names. Reply with only a JSON array of the same length." % lang,
-               "messages": [{"role": "user", "content": json.dumps(items, ensure_ascii=False)}]}
-    req = urllib.request.Request("https://api.anthropic.com/v1/messages", json.dumps(payload).encode(),
-                                 {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=40) as resp:
-            out = "".join(p.get("text", "") for p in json.load(resp)["content"])
+        out = llm("Translate each string of the JSON array (banking website UI) into %s. Keep numbers, "
+                  "currency symbols and brand names. Reply with only a JSON array of the same length." % lang,
+                  [(True, json.dumps(items, ensure_ascii=False))], 8000, 40)
         out = json.loads(out[out.index("["):out.rindex("]") + 1])
         assert len(out) == len(items)
     except Exception as e:
@@ -510,48 +505,180 @@ FAQ = [
 def words_of(t):
     return set(re.findall(r"\w+", t.lower()))
 
-def ask_ai(msg, lang, ai_only=False):
+LANG_NAMES = {"english":"English","angrezi":"English","इंग्लिश":"English","hindi":"Hindi","हिंदी":"Hindi","हिन्दी":"Hindi","hinglish":"Hinglish",
+    "punjabi":"Punjabi","bengali":"Bengali","bangla":"Bengali","marathi":"Marathi","gujarati":"Gujarati","tamil":"Tamil","telugu":"Telugu",
+    "kannada":"Kannada","malayalam":"Malayalam","odia":"Odia","urdu":"Urdu","assamese":"Assamese","spanish":"Spanish","french":"French",
+    "arabic":"Arabic","german":"German","italian":"Italian","portuguese":"Portuguese","russian":"Russian","chinese":"Chinese",
+    "japanese":"Japanese","korean":"Korean"}
+
+def asked_language(msg):
+    """Language the customer asks to switch to, or None."""
+    low = msg.lower().strip(" .!?")
+    for word, name in LANG_NAMES.items():
+        if word not in low:
+            continue
+        w = re.escape(word)
+        if (low == word or re.search(r"\b(speak|talk|reply|answer|chat|respond|switch|change|continue)\b.*" + w, low)
+                or re.search(r"\bin " + w + r"\b", low)
+                or re.search(w + r"\s*(me|mein|mai|main|में|मे)\s*(baat|bolo|bol|jawab|reply|likho|samjha|batao|बात|बोलो|जवाब)", low)):
+            return name
+    return None
+
+# offline answers: (keywords, English, Hinglish, Hindi)
+INTENTS = [
+    (("hi", "hello", "hey", "hii", "namaste", "नमस्ते", "good morning", "good evening"),
+     "Hello! I am NEXA AI. Ask me about transfers, cards, deposits, savings, loans or any problem you are facing.",
+     "Namaste! Main NEXA AI hu. Transfer, card, deposit, savings, loan ya koi bhi problem poochiye.",
+     "नमस्ते! मैं NEXA AI हूँ। ट्रांसफ़र, कार्ड, जमा, बचत, लोन या कोई भी समस्या पूछिए।"),
+    (("how are you", "kaise ho", "kaisे हो", "कैसे हो"),
+     "I am doing well, thank you. How can I help with your account today?",
+     "Main badhiya hu. Aapke account me kya madad karu?",
+     "मैं ठीक हूँ, धन्यवाद। आपके खाते में क्या मदद करूँ?"),
+    (("thank", "thanks", "dhanyavad", "shukriya", "धन्यवाद"),
+     "You are welcome. Ask me anything else any time.", "Aapka swagat hai. Kuch aur ho to poochiye.", "आपका स्वागत है। और कुछ हो तो पूछिए।"),
+    (("sign up", "signup", "register", "create account", "new account", "open account", "account kaise", "account banana", "खाता"),
+     "Press Create account, fill your name, username, email, password, a unique 4-digit transfer code, a secret PIN and pick a card.",
+     "Create account dabaiye: naam, username, email, password, apna 4-digit transfer code, secret PIN bhariye aur card chuniye.",
+     "Create account दबाइए: नाम, यूज़रनेम, ईमेल, पासवर्ड, 4 अंकों का ट्रांसफ़र कोड, गुप्त PIN भरिए और कार्ड चुनिए।"),
+    (("password", "forgot", "login", "log in", "पासवर्ड"),
+     "If you forgot your password, open Login, press Forgot password and enter the recovery code shown when you signed up.",
+     "Password bhool gaye to Login me Forgot password dabaiye aur signup par mila recovery code daaliye.",
+     "पासवर्ड भूल गए तो Login में Forgot password दबाइए और साइनअप पर मिला रिकवरी कोड डालिए।"),
+    (("transfer", "send money", "send", "bhej", "bhejo", "bhejna", "bhejte", "bheju", "भेज"),
+     "Open Send and add money, enter the receiver's 4-digit code (their name fills in), the amount and your secret PIN.",
+     "Send and add money kholiye, receiver ka 4-digit code (naam apne aap aayega), amount aur apna secret PIN daaliye.",
+     "Send and add money खोलिए, प्राप्तकर्ता का 4 अंकों का कोड, राशि और अपना गुप्त PIN डालिए।"),
+    (("pin",), "Your secret PIN is used only to send money. Never share it with anyone.",
+     "Secret PIN sirf paisa bhejne ke liye hai. Kisi ko mat batana.", "गुप्त PIN सिर्फ़ पैसा भेजने के लिए है। किसी को न बताएँ।"),
+    (("deposit", "add money", "jama", "जमा"), "Open Send and add money, choose Deposit and enter the amount. It is demo money only.",
+     "Send and add money me Deposit par amount daaliye. Ye sirf demo paisa hai.", "Send and add money में Deposit पर राशि डालिए। यह सिर्फ़ डेमो पैसा है।"),
+    (("withdraw", "nikal", "निकाल"), "Use Withdraw on the Send and add money page. You can take out up to your balance.",
+     "Send and add money page par Withdraw use kijiye. Balance tak nikal sakte hain.", "Send and add money पेज पर Withdraw से बैलेंस तक राशि निकाल सकते हैं।"),
+    (("balance", "बैलेंस"), "Log in and your balance is shown at the top of the dashboard.",
+     "Login karte hi dashboard ke upar balance dikhta hai.", "लॉगिन करते ही डैशबोर्ड पर बैलेंस दिखता है।"),
+    (("freeze", "block", "frozen", "lost card", "ब्लॉक"), "Open My card and press Freeze card. No money can leave while it is frozen.",
+     "My card me Freeze card dabaiye. Frozen rehne tak paisa bahar nahi jayega.", "My card में Freeze card दबाइए। तब तक पैसा बाहर नहीं जाएगा।"),
+    (("card", "cards", "cashback", "upgrade", "कार्ड"),
+     "There are six cards with cashback from 1% to 5% on demo bills. Change yours any time on the My card page.",
+     "6 cards hain, demo bill par 1% se 5% cashback. My card page par kabhi bhi badal sakte hain.",
+     "छह कार्ड हैं, डेमो बिल पर 1% से 5% कैशबैक। My card पेज पर कभी भी बदलें।"),
+    (("bill", "recharge", "electricity", "बिल"), "Open Services, choose Payments, pick the bill, enter a reference and amount, then press Pay now.",
+     "Services me Payments kholiye, bill chuniye, reference aur amount daal kar Pay now dabaiye.", "Services में Payments खोलकर बिल चुनिए और Pay now दबाइए।"),
+    (("saving", "savings", "goal", "bachat", "बचत"), "On Savings goals, set a target and add small amounts until you reach it.",
+     "Savings goals me target banaiye aur thoda thoda add kijiye.", "Savings goals में लक्ष्य बनाकर थोड़ा-थोड़ा जोड़िए।"),
+    (("loan", "emi", "interest", "लोन"), "Open Services and use the EMI Calculator. This demo bank does not give real loans.",
+     "Services me EMI Calculator kholiye. Ye demo bank asli loan nahi deta.", "Services में EMI Calculator देखिए। यह डेमो बैंक असली लोन नहीं देता।"),
+    (("gold", "silver", "dollar", "rate", "currency", "सोना"), "The Insights page shows gold, silver, currency rates and a converter.",
+     "Insights page par gold, silver, currency rate aur converter hai.", "Insights पेज पर सोना, चाँदी, मुद्रा दर और कन्वर्टर है।"),
+    (("history", "statement", "download", "transaction"), "History lists every transaction, with search, CSV download and print.",
+     "History me har transaction, search, CSV download aur print hai.", "History में हर लेन-देन, खोज, CSV डाउनलोड और प्रिंट है।"),
+    (("qr",), "My QR shows your code. Others can scan it to pay you.", "My QR scan karke log aapko paisa bhej sakte hain.", "My QR स्कैन करके लोग आपको पैसा भेज सकते हैं।"),
+    (("safe", "security", "otp", "fraud", "scam"), "Never share your password or PIN. Freeze your card if something looks wrong. This is a demo, so do not enter real bank details.",
+     "Password ya PIN kisi ko mat do. Kuch gadbad lage to card freeze karo. Ye demo hai, asli bank details mat daalo.",
+     "पासवर्ड या PIN किसी को न दें। गड़बड़ लगे तो कार्ड फ्रीज़ करें। असली बैंक विवरण न डालें।"),
+    (("who are you", "your name", "tum kaun", "about", "nexa", "real bank"),
+     "I am NEXA AI, the helper of NEXA 2050. It is a student-built demo bank with no real money.",
+     "Main NEXA AI hu. NEXA 2050 ek demo bank hai, isme asli paisa nahi hai.", "मैं NEXA AI हूँ। NEXA 2050 एक डेमो बैंक है, असली पैसा नहीं।"),
+    (("service", "services", "what can you do", "help", "feature", "madad", "मदद"),
+     "I can guide you through accounts, transfers, cards, bills, calculators, rates, savings and support requests. What do you need?",
+     "Account, transfer, card, bill, calculator, rates, savings aur support me madad kar sakta hu. Kya chahiye?",
+     "खाता, ट्रांसफ़र, कार्ड, बिल, कैलकुलेटर, दरें, बचत और सहायता में मदद कर सकता हूँ।"),
+]
+OFFLINE = {"English": 0, "Hinglish": 1, "Hindi": 2}
+FALLBACK = ("I am not fully sure about that. Try asking about transfers, cards, deposits, bills or loans, or send it to the owner.",
+            "Iska pakka jawab mere paas nahi hai. Transfer, card, deposit, bill ya loan ke baare me poochiye, ya owner ko bhejiye.",
+            "इसका पक्का उत्तर मेरे पास नहीं है। ट्रांसफ़र, कार्ड, जमा या बिल के बारे में पूछिए, या owner को भेजिए।")
+SWITCHED = ("Sure, I will reply in English.", "Theek hai, ab main Hinglish me baat karunga.", "ठीक है, अब मैं हिंदी में बात करूँगा।")
+
+def ai_key():
+    return os.environ.get("GEMINI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+
+def post_json(url, payload, headers, timeout):
+    req = urllib.request.Request(url, json.dumps(payload).encode(), {"content-type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+def llm(system, turns, max_tokens=1000, timeout=14):
+    """turns = [(is_user, text), ...]. Returns text or None."""
+    g_key, a_key = os.environ.get("GEMINI_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
+    try:
+        if g_key:
+            payload = {"systemInstruction": {"parts": [{"text": system}]},
+                       "contents": [{"role": "user" if u else "model", "parts": [{"text": t}]} for u, t in turns]}
+            for model in [os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite", "gemini-flash-latest"]:
+                try:
+                    j = post_json("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model,
+                                  payload, {"x-goog-api-key": g_key}, timeout)
+                    return "".join(p.get("text", "") for p in j["candidates"][0]["content"]["parts"]
+                                   if not p.get("thought")).strip() or None
+                except Exception as e:
+                    app.logger.warning("Gemini %s error: %s", model, e)
+        if a_key:
+            j = post_json("https://api.anthropic.com/v1/messages",
+                          {"model": os.environ.get("AI_MODEL", "claude-haiku-5-5"), "max_tokens": max_tokens, "system": system,
+                           "messages": [{"role": "user" if u else "assistant", "content": t} for u, t in turns]},
+                          {"x-api-key": a_key, "anthropic-version": "2023-06-01"}, timeout)
+            return "".join(p.get("text", "") for p in j["content"] if p.get("type") == "text").strip() or None
+    except Exception as e:
+        app.logger.warning("AI error: %s", e)
+    return None
+
+def ask_ai(msg, lang, ai_only=False, history=()):
     known = [dict(r) for r in q("SELECT question,answer FROM knowledge ORDER BY id DESC LIMIT 50").fetchall()]
     for k in [] if ai_only else known:  # owner-taught answers win
         w = words_of(k["question"])
         if w and len(w & words_of(msg)) / len(w) >= 0.75:
             return k["answer"], False
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if key:
-        system = ("You are the help assistant of NEXA 2050, an educational DEMO bank with no real money. "
+    if ai_key():
+        system = ("You are NEXA AI, the friendly assistant of NEXA 2050, an educational DEMO bank with no real money. "
                   "Features: dashboard, 100+ services, deposit, withdraw, transfer by the receiver's 4-digit code "
-                  "plus your own secret PIN, demo bills and recharges with card cashback, savings goals, six royal card themes, freeze, QR, history CSV, EMI and SIP "
-                  "calculators, gold/silver/currency rates, support tickets, recovery code for forgotten password. "
-                  "Reply briefly in " + lang + ". Never ask for passwords, PINs, OTPs or real bank details. "
+                  "plus your own secret PIN, demo bills and recharges with card cashback, savings goals, six royal card themes, freeze, QR, "
+                  "history CSV, EMI and SIP calculators, gold/silver/currency rates, support requests, recovery code for a forgotten password. "
+                  "You may also answer general questions helpfully. Always reply in " + lang + ", whatever language the customer types, "
+                  "unless they ask you to change it. Keep replies short. Never ask for passwords, PINs, OTPs or real bank details. "
                   "Owner-provided facts: " + json.dumps(known, ensure_ascii=False)[:4000])
-        payload = {"model": os.environ.get("AI_MODEL", "claude-haiku-5-5"), "max_tokens": 1000,
-                   "system": system, "messages": [{"role": "user", "content": msg}]}
-        req = urllib.request.Request("https://api.anthropic.com/v1/messages", json.dumps(payload).encode(),
-                                     {"x-api-key": key, "anthropic-version": "2023-06-01",
-                                      "content-type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                parts = json.load(r)["content"]
-            answer = "".join(p.get("text", "") for p in parts if p.get("type") == "text")
-            if answer:
-                return answer, False
-        except Exception as e:
-            app.logger.warning("AI error: %s", e)
+        turns = list(history) + [(True, msg)]
+        while turns and not turns[0][0]:
+            turns.pop(0)
+        answer = llm(system, turns)
+        if answer:
+            return answer, False
     if ai_only:
         return None, True
+    i = OFFLINE.get(lang, 0)
     low = msg.lower()
-    for keys, answer in FAQ:
-        if any(w in low for w in keys):
-            return answer, False
-    return "Iska pakka jawab mere paas nahi hai. Aap ise owner ko bhej sakte ho.", True
+    best, score = None, 0
+    for keys, *answers in INTENTS:
+        hits = sum(len(k) for k in keys
+                   if (re.search(r"(?<![a-z])" + re.escape(k) + r"(?![a-z])", low) if k.isascii() else k in low))
+        # greetings only win when nothing more specific matched
+        if keys[0] == "hi":
+            hits = min(hits, 1)
+        if hits > score:
+            best, score = answers, hits
+    if best:
+        return best[i], False
+    return FALLBACK[i], True
 
 @app.post("/api/chat")
 def chat():
-    limit("chat", 15, 300)
+    limit("chat", 30, 300)
     d = body()
-    lang = d.get("lang") if d.get("lang") in ("English", "Hindi", "Hinglish", "Punjabi") else "Hinglish"
-    reply, escalate = ask_ai(text(d, "message", 1, 400), lang)
-    return jsonify(reply=reply, escalate=escalate)
+    msg = text(d, "message", 1, 400)
+    lang = d.get("lang") if d.get("lang") in LANG_NAMES.values() else "English"
+    wanted = asked_language(msg)
+    if wanted:
+        lang = wanted
+        if not ai_key() and lang not in OFFLINE:
+            return jsonify(reply="Full %s chat needs an AI key to be added by the owner. I can reply in English, Hindi or Hinglish for now." % lang,
+                           escalate=False, lang="English")
+        if len(msg.split()) <= 6:
+            reply = SWITCHED[OFFLINE[lang]] if lang in OFFLINE else llm(
+                "Confirm in one short sentence, written in %s, that you will now chat in %s." % (lang, lang), [(True, msg)])
+            return jsonify(reply=reply or "OK, %s." % lang, escalate=False, lang=lang)
+    history = [(bool(h.get("me")), str(h.get("t", ""))[:600]) for h in (d.get("history") or [])[-8:] if isinstance(h, dict) and h.get("t")]
+    reply, escalate = ask_ai(msg, lang, history=history)
+    return jsonify(reply=reply, escalate=escalate, lang=lang)
 
 @app.get("/api/qr.svg")
 @user_only
@@ -622,7 +749,7 @@ def admin_suggest():
     facts = "card frozen: %s, account blocked: %s, balance: %.2f demo rupees" % (
         "yes" if t["frozen"] else "no", "yes" if t["blocked"] else "no", t["balance"] / 100)
     reply = None
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    if ai_key():
         reply = ask_ai("Write a short, polite support reply in the customer's language. Account facts: %s. Customer wrote: %s"
                        % (facts, t["message"]), "the customer's language", ai_only=True)[0]
     if reply:

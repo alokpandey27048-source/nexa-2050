@@ -1,5 +1,5 @@
 """NEXA 2050 - educational demo bank. No real money."""
-import csv, hashlib, io, json, os, re, secrets, sqlite3, threading, time, urllib.request
+import csv, hashlib, io, json, os, random, re, secrets, sqlite3, threading, time, urllib.request
 import qrcode, qrcode.image.svg
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -102,7 +102,7 @@ def limit(bucket, n, seconds):
     key, t = (bucket, request.remote_addr), time.time()
     HITS[key] = [x for x in HITS.get(key, []) if t - x < seconds]
     if len(HITS[key]) >= n:
-        raise Bad("Bahut zyada koshish. Thodi der baad try karo.", 429)
+        raise Bad("Too many attempts. Please try again in a few minutes.", 429)
     HITS[key].append(t)
 
 def body():
@@ -112,14 +112,14 @@ def body():
 def text(d, key, lo=1, hi=80):
     v = str(d.get(key, "")).strip()
     if not lo <= len(v) <= hi:
-        raise Bad(f"{key}: {lo} se {hi} characters chahiye")
+        raise Bad(f"{key.capitalize()} must be {lo} to {hi} characters.")
     return v
 
 def money(d, key="amount"):
     try:
         v = round(float(d.get(key)) * 100)
     except (TypeError, ValueError, OverflowError):
-        raise Bad("Sahi amount daalo")
+        raise Bad("Enter a valid amount.")
     if not 0 < v <= LIMIT:
         raise Bad("Enter an amount above 0 (up to 1 lakh crore)")
     return v
@@ -144,9 +144,9 @@ def user_only(f):
     def w(*a, **k):
         u = q("SELECT * FROM users WHERE id=?", session.get("uid")).fetchone()
         if not u or u["blocked"] or setting("login_off") == "1":
-            raise Bad("Pehle login karo", 401)
+            raise Bad("Please log in first.", 401)
         if setting("maintenance") == "1":
-            raise Bad("Maintenance chal raha hai", 503)
+            raise Bad("The site is under maintenance. Please try again later.", 503)
         g.user = u
         return f(*a, **k)
     return w
@@ -155,7 +155,7 @@ def admin_only(f):
     @wraps(f)
     def w(*a, **k):
         if not session.get("admin"):
-            raise Bad("Admin access chahiye", 403)
+            raise Bad("Admin access is required.", 403)
         return f(*a, **k)
     return w
 
@@ -171,7 +171,7 @@ def credit(uid, amount):
 def check_pin(u, pin):
     limit("pin%s" % u["id"], 5, 300)
     if not check_password_hash(u["pin"], str(pin)):
-        raise Bad("Galat 4-digit PIN")
+        raise Bad("Wrong 4-digit PIN.")
     HITS.pop(("pin%s" % u["id"], request.remote_addr), None)
 
 def send_mail(subject, body_text):
@@ -228,16 +228,16 @@ def state():
 def signup():
     limit("signup", 5, 600)
     if setting("maintenance") == "1" or setting("signup_off") == "1":
-        raise Bad("Naye signup abhi band hain", 503)
+        raise Bad("New sign-ups are closed right now.", 503)
     d = body()
     username = text(d, "username", 3, 20).lower()
     if not re.fullmatch(r"[a-z0-9_]+", username):
-        raise Bad("Username me sirf letters, numbers, _")
+        raise Bad("Username can use only letters, numbers and _.")
     name, pw, pin = text(d, "name", 2, 40), str(d.get("password", "")), str(d.get("pin", ""))
     if not 8 <= len(pw) <= 100:
-        raise Bad("Password kam se kam 8 characters")
+        raise Bad("Password must be at least 8 characters.")
     if not re.fullmatch(r"[0-9]{4}", pin):
-        raise Bad("PIN 4 digit ka ho")
+        raise Bad("PIN must be 4 digits.")
     email, tcode = str(d.get("email", "")).strip().lower(), str(d.get("code", ""))
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", email) or len(email) > 80:
         raise Bad("Enter a valid email address")
@@ -247,7 +247,7 @@ def signup():
         raise Bad("This transfer code is taken. Choose another.")
     theme = d.get("theme") if d.get("theme") in THEMES else "heritage"
     if q("SELECT 1 FROM users WHERE username=?", username).fetchone():
-        raise Bad("Username pehle se liya hua hai")
+        raise Bad("This username is already taken.")
     while True:
         acct = "NX" + str(secrets.randbelow(10**8)).zfill(8)
         if not q("SELECT 1 FROM users WHERE acct=?", acct).fetchone():
@@ -263,7 +263,7 @@ def signup():
     log(username, "signup")
     db().commit()
     session.clear(); session.permanent = True; session["uid"] = uid
-    send_mail("NEXA: naya demo signup", username)
+    send_mail("NEXA: new demo signup", username)
     return jsonify(ok=True, recovery=code)
 
 @app.post("/api/forgot")
@@ -273,9 +273,9 @@ def forgot():
     u = q("SELECT * FROM users WHERE username=?", str(d.get("username", "")).strip().lower()).fetchone()
     new = str(d.get("password", ""))
     if not u or not check_password_hash(u["recovery"], str(d.get("code", "")).strip().upper()):
-        raise Bad("Username ya recovery code galat")
+        raise Bad("Wrong username or recovery code.")
     if not 8 <= len(new) <= 100:
-        raise Bad("Naya password kam se kam 8 characters")
+        raise Bad("New password must be at least 8 characters.")
     q("UPDATE users SET pw=? WHERE id=?", generate_password_hash(new), u["id"])
     log(u["username"], "password reset"); db().commit()
     return jsonify(ok=True)
@@ -284,13 +284,13 @@ def forgot():
 def login():
     limit("login", 8, 300)
     if setting("login_off") == "1":
-        raise Bad("Customer login abhi band hai", 503)
+        raise Bad("Customer login is closed right now.", 503)
     d = body()
     u = q("SELECT * FROM users WHERE username=?", str(d.get("username", "")).strip().lower()).fetchone()
     if not u or not check_password_hash(u["pw"], str(d.get("password", ""))):
-        raise Bad("Username ya password galat", 401)
+        raise Bad("Wrong username or password.", 401)
     if u["blocked"]:
-        raise Bad("Account blocked hai", 403)
+        raise Bad("This account is blocked.", 403)
     session.clear(); session.permanent = True; session["uid"] = u["id"]
     log(u["username"], "login"); db().commit()
     return jsonify(ok=True)
@@ -423,7 +423,7 @@ def goal():
     if d.get("id"):
         gl = q("SELECT * FROM goals WHERE id=? AND user_id=?", str(d["id"]), u["id"]).fetchone()
         if not gl:
-            raise Bad("Goal nahi mila", 404)
+            raise Bad("Goal not found.", 404)
         if d.get("delete"):
             # delete first so a double click cannot refund twice
             gone = q("DELETE FROM goals WHERE id=? RETURNING saved", gl["id"]).fetchall()
@@ -460,9 +460,9 @@ def password():
     d = body()
     new = str(d.get("new", ""))
     if not check_password_hash(g.user["pw"], str(d.get("old", ""))):
-        raise Bad("Purana password galat")
+        raise Bad("Current password is wrong.")
     if not 8 <= len(new) <= 100:
-        raise Bad("Naya password kam se kam 8 characters")
+        raise Bad("New password must be at least 8 characters.")
     q("UPDATE users SET pw=? WHERE id=?", generate_password_hash(new), g.user["id"])
     db().commit()
     return jsonify(ok=True)
@@ -490,17 +490,6 @@ def ticket():
     db().commit()
     send_mail("NEXA support: " + g.user["username"], msg)
     return jsonify(ok=True)
-
-FAQ = [
-    (("transfer", "send", "bhej"), "Open Transfer, enter the receiver's 4-digit code or name, the amount and your secret PIN."),
-    (("deposit", "add money", "jama"), "Move Money me Deposit chuno. Ye sirf demo paisa hai."),
-    (("withdraw", "nikal"), "Move Money me Withdraw chuno. Balance se zyada nahi nikal sakte."),
-    (("freeze", "card", "block"), "Card tab me Freeze dabao. Frozen hone par paisa bahar nahi jayega."),
-    (("goal", "saving", "bachat"), "Goals tab me target banao aur thoda thoda paisa add karo."),
-    (("password",), "Settings tab se password badlo. Kisi ko password mat batao."),
-    (("statement", "history", "download"), "History tab me search aur CSV download hai."),
-    (("loan", "emi"), "Tools tab me EMI calculator hai. Asli loan yahan nahi milta."),
-]
 
 def words_of(t):
     return set(re.findall(r"\w+", t.lower()))
@@ -531,18 +520,61 @@ def asked_language(msg, loose=False):
             return name
     return None
 
+# small talk, matched against the whole message so it never hijacks a real question: (pattern, English, Hinglish, Hindi)
+SMALL_TALK = [
+    (r"(?:hi+|hello+|hey+|hlo|helo|yo|namaste|नमस्ते)(?: (?:there|nexa|ai|bro|sir))?",
+     ("Hey! How can I help you today?", "Hello! Good to see you. What can I do for you?", "Hi there! What's on your mind?"),
+     "Hey! Aaj main aapki kya madad karu?", "नमस्ते! आज मैं आपकी क्या मदद करूँ?"),
+    (r"(?:how are (?:you|u)(?: doing)?|how r (?:you|u)|how ru|hru|how(?:'s| is|s) it going|kaise ho|kese ho|कैसे हो)(?: (?:today|bro|nexa))?",
+     ("I'm doing great, thanks for asking! How about you?", "All good here, thank you! How are you doing today?"),
+     "Main badhiya hu, thank you! Aap kaise ho?", "मैं बढ़िया हूँ, धन्यवाद! आप कैसे हैं?"),
+    (r"(?:what(?:'s| is|s) up|wassup|sup)(?: (?:bro|nexa))?",
+     "Not much, just here and ready to help. What's up with you?",
+     "Bas yahi hu, madad ke liye taiyaar. Aap sunao?", "बस यहीं हूँ, मदद के लिए तैयार। आप सुनाइए?"),
+    (r"(?:(?:i am|i'm|im) )?(?:also )?(?:fine|good|great|ok|okay|doing (?:well|good|fine))(?: (?:thanks|thank you))?",
+     "Glad to hear that! What can I help you with?", "Ye sunkar accha laga! Kya madad karu?", "यह सुनकर अच्छा लगा! क्या मदद करूँ?"),
+    (r"good morning|gm", "Good morning! Hope you have a lovely day. How can I help?",
+     "Good morning! Aapka din accha ho. Kya madad karu?", "सुप्रभात! आपका दिन अच्छा हो। क्या मदद करूँ?"),
+    (r"good (?:afternoon|evening)", "Hello! Hope your day is going well. How can I help?",
+     "Hello! Aapka din accha chal raha ho. Kya madad karu?", "नमस्ते! क्या मदद करूँ?"),
+    (r"good night|gn", "Good night! Sleep well.", "Good night! Aaram se sona.", "शुभ रात्रि!"),
+    (r"(?:(?:ok|okay) )?(?:bye|bye bye|goodbye|good bye|see you|see ya)(?: (?:nexa|bro))?",
+     "Bye! Take care, and come back any time.", "Bye! Apna khayal rakhna.", "अलविदा! अपना ध्यान रखिए।"),
+    (r"(?:thanks|thank you|thankyou|thx|ty|dhanyavad|shukriya|धन्यवाद)(?: (?:so much|a lot|nexa|bro))?",
+     "You're welcome! Anything else I can help with?", "Aapka swagat hai! Aur kuch?", "आपका स्वागत है! और कुछ?"),
+    (r"cool|nice|awesome|great|super|wow", "Glad you like it! Anything else you'd like to do?",
+     "Accha laga sunkar! Aur kuch karna hai?", "अच्छा लगा! और कुछ?"),
+    (r"help|help me|i need help|can you help(?: me)?", "Sure! Tell me what you need help with.",
+     "Zaroor! Batao kis cheez me madad chahiye.", "ज़रूर! बताइए किसमें मदद चाहिए।"),
+    (r"who are you|what(?:'s| is|s) your name|tum kaun ho",
+     "I'm NEXA AI, the assistant of NEXA 2050. I'm here to chat and to help with your banking. It is a demo bank, so no real money is involved.",
+     "Main NEXA AI hu, NEXA 2050 ka assistant. Ye demo bank hai, asli paisa nahi hai.", "मैं NEXA AI हूँ। यह डेमो बैंक है, असली पैसा नहीं।"),
+    (r"who (?:made|created|built) you", "I'm the assistant built into the NEXA 2050 demo bank.",
+     "Main NEXA 2050 demo bank ka assistant hu.", "मैं NEXA 2050 डेमो बैंक का सहायक हूँ।"),
+    (r"(?:tell(?: me)? )?(?:a |another )?joke|ek joke sunao",
+     ("Why did the banker switch careers? He lost interest.",
+      "Why was the maths book sad? It had too many problems.",
+      "Why do programmers dislike nature? It has too many bugs."),
+     "Banker ne job kyun chhodi? Uska interest khatam ho gaya.", "बैंकर ने नौकरी क्यों छोड़ी? उसका इंटरेस्ट खत्म हो गया।"),
+    (r"(?:(?:what(?:'s| is|s)|tell me) )?(?:the |today's |todays )?(?:date|day)(?: (?:is it|today|is today))?|what day is (?:it|today)",
+     "Today is {date}.", "Aaj {date} hai.", "आज {date} है।"),
+    (r"what time is it|(?:(?:what(?:'s| is|s)|tell me) )?(?:the )?time(?: now)?",
+     "It is {time} in India.", "India me abhi {time} hua hai.", "भारत में अभी {time} बजे हैं।"),
+]
+
+def small_talk(msg, i):
+    low = " ".join(re.sub(r"[^\w\s'\u0900-\u097f]+", " ", msg.lower().replace("’", "'")).split())
+    for pattern, *answers in SMALL_TALK:
+        if re.fullmatch(r"(?:(?:hi+|hello+|hey+|hlo) )*(?:" + pattern + ")", low):
+            answer = answers[i]
+            if isinstance(answer, tuple):
+                answer = random.choice(answer)
+            t = datetime.now(IST)
+            return answer.format(date=t.strftime("%A, %d %B %Y"), time=t.strftime("%I:%M %p"))
+    return None
+
 # offline answers: (keywords, English, Hinglish, Hindi)
 INTENTS = [
-    (("hi", "hello", "hey", "hii", "namaste", "नमस्ते", "good morning", "good evening"),
-     "Hello! I am NEXA AI. Ask me about transfers, cards, deposits, savings, loans or any problem you are facing.",
-     "Namaste! Main NEXA AI hu. Transfer, card, deposit, savings, loan ya koi bhi problem poochiye.",
-     "नमस्ते! मैं NEXA AI हूँ। ट्रांसफ़र, कार्ड, जमा, बचत, लोन या कोई भी समस्या पूछिए।"),
-    (("how are you", "kaise ho", "kaisे हो", "कैसे हो"),
-     "I am doing well, thank you. How can I help with your account today?",
-     "Main badhiya hu. Aapke account me kya madad karu?",
-     "मैं ठीक हूँ, धन्यवाद। आपके खाते में क्या मदद करूँ?"),
-    (("thank", "thanks", "dhanyavad", "shukriya", "धन्यवाद"),
-     "You are welcome. Ask me anything else any time.", "Aapka swagat hai. Kuch aur ho to poochiye.", "आपका स्वागत है। और कुछ हो तो पूछिए।"),
     (("sign up", "signup", "register", "create account", "new account", "open account", "account kaise", "account banana", "खाता"),
      "Press Create account, fill your name, username, email, password, a unique 4-digit transfer code, a secret PIN and pick a card.",
      "Create account dabaiye: naam, username, email, password, apna 4-digit transfer code, secret PIN bhariye aur card chuniye.",
@@ -586,15 +618,15 @@ INTENTS = [
     (("who are you", "your name", "tum kaun", "about", "nexa", "real bank"),
      "I am NEXA AI, the helper of NEXA 2050. It is a student-built demo bank with no real money.",
      "Main NEXA AI hu. NEXA 2050 ek demo bank hai, isme asli paisa nahi hai.", "मैं NEXA AI हूँ। NEXA 2050 एक डेमो बैंक है, असली पैसा नहीं।"),
-    (("service", "services", "what can you do", "help", "feature", "madad", "मदद"),
+    (("service", "services", "what can you do", "feature", "madad", "मदद"),
      "I can guide you through accounts, transfers, cards, bills, calculators, rates, savings and support requests. What do you need?",
      "Account, transfer, card, bill, calculator, rates, savings aur support me madad kar sakta hu. Kya chahiye?",
      "खाता, ट्रांसफ़र, कार्ड, बिल, कैलकुलेटर, दरें, बचत और सहायता में मदद कर सकता हूँ।"),
 ]
 OFFLINE = {"English": 0, "Hinglish": 1, "Hindi": 2}
-FALLBACK = ("I am not fully sure about that. Try asking about transfers, cards, deposits, bills or loans, or send it to the owner.",
-            "Iska pakka jawab mere paas nahi hai. Transfer, card, deposit, bill ya loan ke baare me poochiye, ya owner ko bhejiye.",
-            "इसका पक्का उत्तर मेरे पास नहीं है। ट्रांसफ़र, कार्ड, जमा या बिल के बारे में पूछिए, या owner को भेजिए।")
+FALLBACK = ("I can only answer basic questions right now because full AI chat is not switched on yet. Ask me about transfers, cards, deposits, bills or loans, or send your question to the owner.",
+            "Abhi main sirf basic sawaal samajhta hu kyunki full AI chat on nahi hui hai. Transfer, card, deposit, bill ya loan ke baare me poochiye, ya owner ko bhejiye.",
+            "अभी मैं सिर्फ़ सामान्य सवाल समझता हूँ क्योंकि पूरा AI चैट चालू नहीं है। ट्रांसफ़र, कार्ड, जमा, बिल या लोन के बारे में पूछिए, या owner को भेजिए।")
 SWITCHED = ("Sure, I will reply in English.", "Theek hai, ab main Hinglish me baat karunga.", "ठीक है, अब मैं हिंदी में बात करूँगा।")
 
 BUSY = ("I could not get an AI answer just now. Please try again in a minute, or ask it another way.",
@@ -643,6 +675,8 @@ def ask_ai(msg, lang, ai_only=False, history=()):
     if ai_key():
         system = (
             "You are NEXA AI, an all-round assistant built into NEXA 2050, an educational DEMO bank with no real money. "
+            "Talk like a friendly modern chat assistant: natural, warm and human. Reply to greetings and small talk such as hi or hru "
+            "casually and briefly, ask how they are, and do not list features unless asked. "
             "Banking comes first: for anything about this site or about money, answer with extra care and point to the right screen. "
             "You also help fully with anything else: studies, maths, science, coding, writing, translation, ideas, health basics, "
             "travel, cooking, general knowledge and casual chat. Do not steer unrelated questions back to banking. "
@@ -667,14 +701,14 @@ def ask_ai(msg, lang, ai_only=False, history=()):
     if ai_only:
         return None, True
     i = OFFLINE.get(lang, 0)
+    reply = small_talk(msg, i)
+    if reply:
+        return reply, False
     low = msg.lower()
     best, score = None, 0
     for keys, *answers in INTENTS:
         hits = sum(len(k) for k in keys
                    if (re.search(r"(?<![a-z])" + re.escape(k) + r"(?![a-z])", low) if k.isascii() else k in low))
-        # greetings only win when nothing more specific matched
-        if keys[0] == "hi":
-            hits = min(hits, 1)
         if hits > score:
             best, score = answers, hits
     if best:
@@ -734,9 +768,9 @@ def admin_login():
     limit("admin", 5, 600)
     real = os.environ.get("ADMIN_PASSWORD", "")
     if len(real) < 10:
-        raise Bad("Server par ADMIN_PASSWORD (10+ characters) set karo", 503)
+        raise Bad("Set ADMIN_PASSWORD (10+ characters) on the server first.", 503)
     if not secrets.compare_digest(str(body().get("password", "")).encode(), real.encode()):
-        raise Bad("Galat admin password", 401)
+        raise Bad("Wrong admin password.", 401)
     session.clear(); session["admin"] = True
     log("admin", "login"); db().commit()
     return jsonify(ok=True)
@@ -825,7 +859,7 @@ def admin_action():
     elif a == "send":
         r = q("SELECT id FROM users WHERE code=?", str(d.get("to", "")).strip()).fetchone()
         if not r:
-            raise Bad("Account nahi mila")
+            raise Bad("Account not found.")
         amount = money(d)
         credit(r["id"], amount)
         record(r["id"], "credit", amount, "Transfer", "From NEXA Admin (demo)")

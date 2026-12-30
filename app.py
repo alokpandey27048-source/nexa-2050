@@ -206,6 +206,23 @@ def debit(u, amount, category="Payment"):
 def home():
     return render_template("index.html")
 
+@app.get("/sitemap.xml")
+def sitemap():
+    # Public sitemap for the NEXA 2050 homepage.
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://nexa-2050.onrender.com/</loc>
+  </url>
+</urlset>
+"""
+    return Response(xml, mimetype="application/xml")
+
+@app.get("/robots.txt")
+def robots():
+    body = "User-agent: *\nAllow: /\nSitemap: https://nexa-2050.onrender.com/sitemap.xml\n"
+    return Response(body, mimetype="text/plain")
+
 @app.get("/api/state")
 def state():
     out = {"ai": bool(ai_key()), "cashback": CASHBACK, "maintenance": setting("maintenance") == "1", "announcement": setting("announcement"),

@@ -13,7 +13,7 @@ app.config.update(
     SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
     SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=bool(os.environ.get("RENDER")),
-    PERMANENT_SESSION_LIFETIME=timedelta(hours=2), MAX_CONTENT_LENGTH=32 * 1024)
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=2), MAX_CONTENT_LENGTH=64 * 1024)
 DB = os.environ.get("DB_PATH", "nexa4.db")
 PG = os.environ.get("DATABASE_URL")  # optional permanent PostgreSQL (Neon)
 if PG:
@@ -549,8 +549,6 @@ SMALL_TALK = [
     (r"who are you|what(?:'s| is|s) your name|tum kaun ho",
      "I'm NEXA AI, the assistant of NEXA 2050. I'm here to chat and to help with your banking. It is a demo bank, so no real money is involved.",
      "Main NEXA AI hu, NEXA 2050 ka assistant. Ye demo bank hai, asli paisa nahi hai.", "मैं NEXA AI हूँ। यह डेमो बैंक है, असली पैसा नहीं।"),
-    (r"who (?:made|created|built) you", "I'm the assistant built into the NEXA 2050 demo bank.",
-     "Main NEXA 2050 demo bank ka assistant hu.", "मैं NEXA 2050 डेमो बैंक का सहायक हूँ।"),
     (r"(?:tell(?: me)? )?(?:a |another )?joke|ek joke sunao",
      ("Why did the banker switch careers? He lost interest.",
       "Why was the maths book sad? It had too many problems.",
@@ -562,8 +560,35 @@ SMALL_TALK = [
      "It is {time} in India.", "India me abhi {time} hua hai.", "भारत में अभी {time} बजे हैं।"),
 ]
 
+OWNER = os.environ.get("OWNER_NAME") or "Alok"
+OWNER_LINES = ("The owner of this website, NEXA 2050, is %s.", "Is website (NEXA 2050) ke owner %s hain.",
+               "इस वेबसाइट (NEXA 2050) के मालिक %s हैं।")
+SITE = r"(?:web ?site|site|web|bank|app|project|nexa(?: 2050)?)"
+OWNER_CLEAR = "|".join([  # the message itself says which site, or asks about "you"
+    r"who(?: is|'s|s)? (?:the )?(?:owner|founder|creator|developer|maker) of (?:(?:this|the|your) " + SITE + r"|nexa(?: 2050)?)",
+    r"who(?: is|'s|s)? (?:this|the) " + SITE + r"(?:'s)? (?:owner|founder|creator)",
+    r"who (?:owns|made|created|built|developed) (?:(?:this|the|your) " + SITE + r"|nexa(?: 2050)?|you|u)",
+    r"who(?: is|'s|s)? your (?:owner|founder|creator|developer|maker|boss)",
+    r"(?:(?:is|iss|es|ye|yeh) )?" + SITE + r" (?:ka|ke|ki) (?:owner|malik|maalik) (?:kaun|kon|koun)(?: (?:hai|he|h|hain))?",
+    r"(?:tumhara|tera|aapka|apka) (?:owner|malik|maalik) (?:kaun|kon|koun)(?: (?:hai|he|h|hain))?",
+    r"(?:(?:is|iss|es|ye|yeh) )?(?:" + SITE + r"|tumhe|tumko|aapko|apko) (?:ko )?(?:kisne|kis ne) (?:banaya|banayi|banai|bnaya|bnayi|bnai)(?: (?:hai|he|h))?",
+    r"(?:(?:इस|ये|यह) )?(?:वेबसाइट|बैंक|ऐप|साइट) (?:का|के|की) (?:मालिक|ओनर) कौन(?: (?:है|हैं))?",
+    r"(?:आपका|तुम्हारा) (?:मालिक|ओनर) कौन(?: (?:है|हैं))?",
+    r"(?:(?:इस|ये|यह) )?(?:वेबसाइट|बैंक|ऐप|साइट|तुम्हें|आपको) (?:को )?किसने (?:बनाया|बनाई)(?: (?:है|हैं))?"])
+OWNER_BARE = (r"who(?: is|'s|s)? (?:the )?(?:owner|founder)|(?:owner|malik|maalik) (?:kaun|kon|koun)(?: (?:hai|he|h))?"
+              r"|(?:(?:ye|yeh) )?(?:kisne|kis ne) (?:banaya|bnaya)(?: (?:hai|he|h))?|(?:मालिक|ओनर) कौन(?: (?:है|हैं))?")
+
+def plain(msg):
+    return " ".join(re.sub(r"[^\w\s'\u0900-\u097f]+|।", " ", msg.lower().replace("’", "'")).split())
+
+def owner_answer(msg, i, bare_ok):
+    pattern = OWNER_CLEAR + ("|" + OWNER_BARE if bare_ok else "")
+    if re.fullmatch(r"(?:(?:hi+|hello+|hey+|hlo) )*(?:" + pattern + ")", plain(msg)):
+        return OWNER_LINES[i] % OWNER
+    return None
+
 def small_talk(msg, i):
-    low = " ".join(re.sub(r"[^\w\s'\u0900-\u097f]+", " ", msg.lower().replace("’", "'")).split())
+    low = plain(msg)
     for pattern, *answers in SMALL_TALK:
         if re.fullmatch(r"(?:(?:hi+|hello+|hey+|hlo) )*(?:" + pattern + ")", low):
             answer = answers[i]
@@ -624,9 +649,9 @@ INTENTS = [
      "खाता, ट्रांसफ़र, कार्ड, बिल, कैलकुलेटर, दरें, बचत और सहायता में मदद कर सकता हूँ।"),
 ]
 OFFLINE = {"English": 0, "Hinglish": 1, "Hindi": 2}
-FALLBACK = ("I can only answer basic questions right now because full AI chat is not switched on yet. Ask me about transfers, cards, deposits, bills or loans, or send your question to the owner.",
-            "Abhi main sirf basic sawaal samajhta hu kyunki full AI chat on nahi hui hai. Transfer, card, deposit, bill ya loan ke baare me poochiye, ya owner ko bhejiye.",
-            "अभी मैं सिर्फ़ सामान्य सवाल समझता हूँ क्योंकि पूरा AI चैट चालू नहीं है। ट्रांसफ़र, कार्ड, जमा, बिल या लोन के बारे में पूछिए, या owner को भेजिए।")
+FALLBACK = ("I can only answer basic questions right now because full AI chat is not switched on yet. The website owner can switch it on by adding an AI key. Until then, ask me about transfers, cards, deposits, bills or loans.",
+            "Abhi main sirf basic sawaal samajhta hu kyunki full AI chat on nahi hui hai. Website owner AI key daal kar ise on kar sakta hai. Tab tak transfer, card, deposit, bill ya loan ke baare me poochiye.",
+            "अभी मैं सिर्फ़ सामान्य सवाल समझता हूँ क्योंकि पूरा AI चैट चालू नहीं है। वेबसाइट owner AI key डालकर इसे चालू कर सकता है। तब तक ट्रांसफ़र, कार्ड, जमा, बिल या लोन के बारे में पूछिए।")
 SWITCHED = ("Sure, I will reply in English.", "Theek hai, ab main Hinglish me baat karunga.", "ठीक है, अब मैं हिंदी में बात करूँगा।")
 
 BUSY = ("I could not get an AI answer just now. Please try again in a minute, or ask it another way.",
@@ -641,7 +666,13 @@ def post_json(url, payload, headers, timeout):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
-def llm(system, turns, max_tokens=1000, timeout=14):
+def why(e):
+    try:
+        return "%s %s" % (e.code, json.load(e)["error"]["message"])
+    except Exception:
+        return str(e)
+
+def llm(system, turns, max_tokens=1000, timeout=14, errors=None):
     """turns = [(is_user, text), ...]. Returns text or None."""
     g_key, a_key = os.environ.get("GEMINI_API_KEY"), os.environ.get("ANTHROPIC_API_KEY")
     try:
@@ -655,7 +686,10 @@ def llm(system, turns, max_tokens=1000, timeout=14):
                     return "".join(p.get("text", "") for p in j["candidates"][0]["content"]["parts"]
                                    if not p.get("thought")).strip() or None
                 except Exception as e:
-                    app.logger.warning("Gemini %s error: %s", model, e)
+                    reason = why(e)[:220]
+                    app.logger.warning("Gemini %s error: %s", model, reason)
+                    if errors is not None:
+                        errors.append("%s: %s" % (model, reason))
         if a_key:
             j = post_json("https://api.anthropic.com/v1/messages",
                           {"model": os.environ.get("AI_MODEL", "claude-haiku-5-5"), "max_tokens": max_tokens, "system": system,
@@ -663,7 +697,10 @@ def llm(system, turns, max_tokens=1000, timeout=14):
                           {"x-api-key": a_key, "anthropic-version": "2023-06-01"}, timeout)
             return "".join(p.get("text", "") for p in j["content"] if p.get("type") == "text").strip() or None
     except Exception as e:
-        app.logger.warning("AI error: %s", e)
+        reason = why(e)[:220]
+        app.logger.warning("AI error: %s", reason)
+        if errors is not None:
+            errors.append(reason)
     return None
 
 def ask_ai(msg, lang, ai_only=False, history=()):
@@ -672,12 +709,20 @@ def ask_ai(msg, lang, ai_only=False, history=()):
         w = words_of(k["question"])
         if w and len(w & words_of(msg)) / len(w) >= 0.75 and len(words_of(msg)) <= len(w) + 5:  # not inside a long unrelated question
             return k["answer"], False
+    if not ai_only and (lang in OFFLINE or not ai_key()):
+        reply = owner_answer(msg, OFFLINE.get(lang, 0), not ai_key() or not history)
+        if reply:
+            return reply, False
     if ai_key():
         system = (
             "You are NEXA AI, an all-round assistant built into NEXA 2050, an educational DEMO bank with no real money. "
             "Talk like a friendly modern chat assistant: natural, warm and human. Reply to greetings and small talk such as hi or hru "
             "casually and briefly, ask how they are, and do not list features unless asked. "
             "Banking comes first: for anything about this site or about money, answer with extra care and point to the right screen. "
+            "The owner of this website, NEXA 2050, is " + OWNER + ". If anyone asks who owns, runs or made this website, bank or you, "
+            "say the owner is " + OWNER + ". "
+            "Answer questions on any subject, including school and exam questions: solve them step by step, explain ideas with "
+            "examples, and make notes or practice questions when asked. Never say you can only help with banking. "
             "You also help fully with anything else: studies, maths, science, coding, writing, translation, ideas, health basics, "
             "travel, cooking, general knowledge and casual chat. Do not steer unrelated questions back to banking. "
             "Answer simple questions briefly and give complete, step-by-step answers when the task needs it. "
@@ -732,7 +777,7 @@ def chat():
             reply = SWITCHED[OFFLINE[lang]] if lang in OFFLINE else llm(
                 "Confirm in one short sentence, written in %s, that you will now chat in %s." % (lang, lang), [(True, msg)])
             return jsonify(reply=reply or "OK, %s." % lang, escalate=False, lang=lang)
-    history = [(bool(h.get("me")), str(h.get("t", ""))[:1000]) for h in (d.get("history") or [])[-8:] if isinstance(h, dict) and h.get("t")]
+    history = [(bool(h.get("me")), str(h.get("t", ""))[:1500]) for h in (d.get("history") or [])[-8:] if isinstance(h, dict) and h.get("t")]
     reply, escalate = ask_ai(msg, lang, history=history)
     return jsonify(reply=reply, escalate=escalate, lang=lang)
 
@@ -817,6 +862,18 @@ def admin_suggest():
     else:
         reply = "We checked your account: it is active and your card is not frozen. Please try once more and share the exact message you see."
     return jsonify(reply=reply, source="Smart template")
+
+@app.post("/api/admin/aitest")
+@admin_only
+def admin_aitest():
+    limit("aitest", 6, 300)
+    if not ai_key():
+        return jsonify(ok=False, message="Full AI is OFF: no key found. Add GEMINI_API_KEY in Render under Environment, save, and wait for the new deploy.")
+    errors = []
+    reply = llm("Answer in one short sentence.", [(True, "What is the capital of France?")], 200, 20, errors)
+    if reply:
+        return jsonify(ok=True, message="Full AI is ON. Test question: capital of France. Answer: " + reply[:200])
+    return jsonify(ok=False, message="A key is set but the AI did not answer. Reason: " + (" | ".join(errors) or "empty answer"))
 
 @app.get("/admin")
 def admin_page():

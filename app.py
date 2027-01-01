@@ -232,6 +232,25 @@ def debit(u, amount, category="Payment"):
     if q("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?", amount, u["id"], amount).rowcount != 1:
         fail(u, amount, category, "Not enough balance")
 
+@app.get("/robots.txt")
+def robots_txt():
+    return Response(
+        "User-agent: *\nAllow: /\n\nSitemap: https://nexa-2050.onrender.com/sitemap.xml\n",
+        mimetype="text/plain",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+@app.get("/sitemap.xml")
+def sitemap_xml():
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://nexa-2050.onrender.com/</loc>
+  </url>
+</urlset>"""
+    return Response(xml, mimetype="application/xml",
+                    headers={"Cache-Control": "public, max-age=3600"})
+
 @app.get("/")
 def home():
     return render_template("index.html")

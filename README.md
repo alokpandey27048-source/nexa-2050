@@ -14,3 +14,13 @@
 - ANTHROPIC_API_KEY (optional, paid): alternative to Gemini
 - Without any key the built-in helper answers common banking questions in English, Hindi and Hinglish.
 - RESEND_API_KEY and OWNER_EMAIL (optional): support requests also arrive by email
+
+## Control chain
+Owner (`/owner`) controls admins. Admins (`/admin`) control customers.
+- Owner > Admins: add an admin (name, user ID, password), switch off, set a new password or delete.
+- An added admin logs in on `/admin` with user ID and password. Changes apply to them at once.
+- The main admin logs in on `/admin` with the user ID left empty and `ADMIN_PASSWORD`.
+- Only the owner and the main admin can download the backup.
+
+## Owner panel
+Open `/owner`. Set `OWNER_PASSWORD` on the server first (10+ characters, different from `ADMIN_PASSWORD`).

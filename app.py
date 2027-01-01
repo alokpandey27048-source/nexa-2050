@@ -39,7 +39,9 @@ CREATE TABLE IF NOT EXISTS tickets(id {ID}, user_id INTEGER, message TEXT, reply
 CREATE TABLE IF NOT EXISTS knowledge(id {ID}, question TEXT, answer TEXT);
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS logs(id {ID}, actor TEXT, action TEXT, created TEXT);
-CREATE TABLE IF NOT EXISTS requests(id {ID}, user_id INTEGER, service TEXT, details TEXT, status TEXT DEFAULT 'pending', created TEXT)
+CREATE TABLE IF NOT EXISTS requests(id {ID}, user_id INTEGER, service TEXT, details TEXT, status TEXT DEFAULT 'pending', created TEXT);
+CREATE TABLE IF NOT EXISTS admins(id {ID}, name TEXT, userid TEXT UNIQUE, password TEXT, perms TEXT DEFAULT 'all',
+ active INTEGER DEFAULT 1, stamp TEXT, created TEXT, last_login TEXT DEFAULT '')
 """
 
 def now():
@@ -89,6 +91,15 @@ def setting(k, default=""):
 
 def log(actor, action):
     q("INSERT INTO logs(actor,action,created) VALUES(?,?,?)", actor, action, now())
+
+def put(k, v):
+    q("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v)
+
+def actor():
+    """Who is acting in the admin or owner panel, for the logs."""
+    if session.get("owner"):
+        return "owner"
+    return "admin:" + session["auid"] if session.get("auid") else "admin"
 
 class Bad(Exception):
     def __init__(self, msg, code=400):
@@ -156,6 +167,25 @@ def admin_only(f):
     def w(*a, **k):
         if not session.get("admin"):
             raise Bad("Admin access is required.", 403)
+        if not session.get("owner"):
+            if setting("admin_off") == "1":
+                raise Bad("The owner has switched off the admin panel.", 403)
+            if session.get("aid"):  # added by the owner: still there, still on, same password?
+                r = q("SELECT active,stamp FROM admins WHERE id=?", session["aid"]).fetchone()
+                ok = bool(r and r["active"] and r["stamp"] == session.get("astamp"))
+            else:
+                ok = setting("main_admin_off") != "1"
+            if not ok:
+                session.clear()
+                raise Bad("The owner changed your admin access. Please log in again.", 403)
+        return f(*a, **k)
+    return w
+
+def owner_only(f):
+    @wraps(f)
+    def w(*a, **k):
+        if not session.get("owner"):
+            raise Bad("Owner access is required.", 403)
         return f(*a, **k)
     return w
 
@@ -206,23 +236,6 @@ def debit(u, amount, category="Payment"):
 def home():
     return render_template("index.html")
 
-@app.get("/sitemap.xml")
-def sitemap():
-    # Public sitemap for the NEXA 2050 homepage.
-    xml = """<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://nexa-2050.onrender.com/</loc>
-  </url>
-</urlset>
-"""
-    return Response(xml, mimetype="application/xml")
-
-@app.get("/robots.txt")
-def robots():
-    body = "User-agent: *\nAllow: /\nSitemap: https://nexa-2050.onrender.com/sitemap.xml\n"
-    return Response(body, mimetype="text/plain")
-
 @app.get("/api/state")
 def state():
     out = {"ai": bool(ai_key()), "cashback": CASHBACK, "maintenance": setting("maintenance") == "1", "announcement": setting("announcement"),
@@ -263,7 +276,7 @@ def signup():
     if q("SELECT 1 FROM users WHERE code=?", tcode).fetchone():
         raise Bad("This transfer code is taken. Choose another.")
     theme = d.get("theme") if d.get("theme") in THEMES else "heritage"
-    if q("SELECT 1 FROM users WHERE username=?", username).fetchone():
+    if username in ("admin", "owner") or q("SELECT 1 FROM users WHERE username=?", username).fetchone():
         raise Bad("This username is already taken.")
     while True:
         acct = "NX" + str(secrets.randbelow(10**8)).zfill(8)
@@ -315,7 +328,7 @@ def login():
 @app.post("/api/logout")
 def logout():
     if session.get("admin"):
-        log("admin", "logout")
+        log(actor(), "logout")
     u = q("SELECT username FROM users WHERE id=?", session.get("uid")).fetchone()
     if u:
         log(u["username"], "logout")
@@ -827,14 +840,31 @@ def market():
 
 @app.post("/api/admin/login")
 def admin_login():
-    limit("admin", 5, 600)
-    real = os.environ.get("ADMIN_PASSWORD", "")
-    if len(real) < 10:
-        raise Bad("Set ADMIN_PASSWORD (10+ characters) on the server first.", 503)
-    if not secrets.compare_digest(str(body().get("password", "")).encode(), real.encode()):
-        raise Bad("Wrong admin password.", 401)
+    limit("admin", 10, 600)
+    d = body()
+    uid, pw = str(d.get("userid", "")).strip().lower(), str(d.get("password", ""))
+    row = None
+    if uid in ("", "admin"):  # main admin: the password set on the server
+        real = os.environ.get("ADMIN_PASSWORD", "")
+        if len(real) < 10:
+            raise Bad("Set ADMIN_PASSWORD (10+ characters) on the server first.", 503)
+        if not secrets.compare_digest(pw.encode(), real.encode()):
+            raise Bad("Wrong user ID or password.", 401)
+        if setting("main_admin_off") == "1":
+            raise Bad("The owner has switched off the main admin login.", 403)
+    else:  # admins added by the owner
+        row = q("SELECT * FROM admins WHERE userid=?", uid).fetchone()
+        if not row or not check_password_hash(row["password"], pw):
+            raise Bad("Wrong user ID or password.", 401)
+        if not row["active"]:
+            raise Bad("The owner has switched off your admin access.", 403)
+    if setting("admin_off") == "1":
+        raise Bad("The owner has switched off the admin panel.", 403)
     session.clear(); session["admin"] = True
-    log("admin", "login"); db().commit()
+    if row:
+        session["aid"], session["astamp"], session["auid"] = row["id"], row["stamp"], row["userid"]
+        q("UPDATE admins SET last_login=? WHERE id=?", now(), row["id"])
+    log(actor(), "login"); db().commit()
     return jsonify(ok=True)
 
 @app.get("/api/admin/data")
@@ -845,7 +875,11 @@ def admin_data():
     users = rows("SELECT id,username,name,email,code,acct,card,balance,blocked,admin_freeze,seen FROM users ORDER BY id DESC LIMIT 100")
     for u in users:
         u["online"] = time.time() - u.pop("seen") < 75
+    me = {"role": "owner", "name": "Owner " + OWNER} if session.get("owner") else {"role": "main", "name": "Main admin"}
+    if session.get("aid"):
+        me = {"role": "staff", "name": q("SELECT name FROM admins WHERE id=?", session["aid"]).fetchone()["name"]}
     return jsonify(
+        me=me,
         stats={"users": one("SELECT COUNT(*) AS n FROM users"), "tx": one("SELECT COUNT(*) AS n FROM tx"),
                "balance": one("SELECT COALESCE(SUM(balance),0) AS n FROM users")},
         users=users,
@@ -853,7 +887,7 @@ def admin_data():
         announcement=setting("announcement"), knowledge=rows("SELECT * FROM knowledge ORDER BY id DESC"),
         requests=rows("SELECT r.*,u.username FROM requests r JOIN users u ON u.id=r.user_id ORDER BY r.id DESC LIMIT 60"),
         tickets=rows("SELECT t.*,u.username FROM tickets t LEFT JOIN users u ON u.id=t.user_id ORDER BY t.id DESC LIMIT 50"),
-        logs=rows("SELECT * FROM logs ORDER BY id DESC LIMIT 60"),
+        logs=rows("SELECT * FROM logs %s ORDER BY id DESC LIMIT 60" % ("" if session.get("owner") else "WHERE actor<>'owner'")),
         flags={k: setting(k) == "1" for k in ("maintenance", "signup_off", "login_off")})
 
 @app.post("/api/admin/suggest")
@@ -892,6 +926,104 @@ def admin_aitest():
         return jsonify(ok=True, message="Full AI is ON. Test question: capital of France. Answer: " + reply[:200])
     return jsonify(ok=False, message="A key is set but the AI did not answer. Reason: " + (" | ".join(errors) or "empty answer"))
 
+@app.post("/api/owner/login")
+def owner_login():
+    limit("owner", 5, 600)
+    real = os.environ.get("OWNER_PASSWORD", "")
+    if len(real) < 10 or real == os.environ.get("ADMIN_PASSWORD"):
+        raise Bad("Set OWNER_PASSWORD on the server first: 10+ characters, different from the admin password.", 503)
+    if not secrets.compare_digest(str(body().get("password", "")).encode(), real.encode()):
+        raise Bad("Wrong owner password.", 401)
+    session.clear(); session["admin"] = session["owner"] = True
+    log("owner", "login"); db().commit()
+    return jsonify(ok=True)
+
+@app.get("/api/owner/report")
+@owner_only
+def owner_report():
+    def rows(sql, *a):
+        out = [dict(r) for r in q(sql, *a).fetchall()]
+        for r in out:  # PostgreSQL returns sums as Decimal
+            for k in ("total", "users", "blocked", "frozen", "balance", "n"):
+                if k in r:
+                    r[k] = int(r[k])
+        return out
+    since = (datetime.now(IST) - timedelta(days=13)).strftime("%Y-%m-%d")
+    totals = rows("SELECT COUNT(*) AS users, COALESCE(SUM(blocked),0) AS blocked, "
+                  "COALESCE(SUM(CASE WHEN blocked=0 THEN admin_freeze ELSE 0 END),0) AS frozen, "
+                  "COALESCE(SUM(balance),0) AS balance FROM users")[0]
+    return jsonify(
+        **totals,
+        cats=rows("SELECT category, kind, COUNT(*) AS n, SUM(amount) AS total FROM tx WHERE status='success' "
+                  "GROUP BY category, kind ORDER BY total DESC"),
+        days=rows("SELECT substr(created,1,10) AS day, kind, SUM(amount) AS total FROM tx "
+                  "WHERE status='success' AND created>=? GROUP BY 1, 2 ORDER BY 1", since),
+        top=rows("SELECT name, code, balance FROM users ORDER BY balance DESC LIMIT 5"),
+        logs=rows("SELECT * FROM logs WHERE actor=? OR actor LIKE ? ORDER BY id DESC LIMIT 30", "admin", "admin:%"),
+        admins=rows("SELECT id,name,userid,active,created,last_login FROM admins ORDER BY id"),
+        main_admin_off=setting("main_admin_off") == "1",
+        admin_off=setting("admin_off") == "1")
+
+@app.post("/api/owner/admin")
+@owner_only
+def owner_admin():
+    off = "1" if body().get("off") else "0"
+    put("admin_off", off)
+    log("owner", "admin panel " + ("off" if off == "1" else "on")); db().commit()
+    return jsonify(ok=True)
+
+def admin_password(d):
+    pw = str(d.get("password", ""))
+    if not 8 <= len(pw) <= 64:
+        raise Bad("Password must be 8 to 64 characters.")
+    if pw in (os.environ.get("ADMIN_PASSWORD"), os.environ.get("OWNER_PASSWORD")):
+        raise Bad("Choose a password that is different from the server passwords.")
+    return generate_password_hash(pw)
+
+@app.post("/api/owner/admins")
+@owner_only
+def owner_admins():
+    d = body()
+    a = d.get("action")
+    if a == "add":
+        name = text(d, "name", 2, 40)
+        uid = str(d.get("userid", "")).strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{3,20}", uid) or uid in ("admin", "owner"):
+            raise Bad("User ID must be 3 to 20 letters, numbers, . _ or - (not admin or owner).")
+        hashed = admin_password(d)
+        if q("SELECT 1 FROM admins WHERE userid=?", uid).fetchone():
+            raise Bad("This user ID is already taken.")
+        if int(q("SELECT COUNT(*) AS n FROM admins").fetchone()["n"]) >= 20:
+            raise Bad("You can keep up to 20 admins. Delete one first.")
+        q("INSERT INTO admins(name,userid,password,stamp,created) VALUES(?,?,?,?,?)",
+          name, uid, hashed, secrets.token_hex(8), now())
+        done = "added admin " + uid
+    elif a == "main":
+        off = "1" if d.get("off") else "0"
+        put("main_admin_off", off)
+        done = "main admin login " + ("off" if off == "1" else "on")
+    elif a in ("toggle", "password", "delete"):
+        r = q("SELECT * FROM admins WHERE id=?", int(d.get("id") or 0)).fetchone()
+        if not r:
+            raise Bad("Admin not found.")
+        if a == "toggle":  # a new stamp logs that admin out everywhere
+            q("UPDATE admins SET active=1-active, stamp=? WHERE id=?", secrets.token_hex(8), r["id"])
+            done = ("switched off admin " if r["active"] else "switched on admin ") + r["userid"]
+        elif a == "password":
+            q("UPDATE admins SET password=?, stamp=? WHERE id=?", admin_password(d), secrets.token_hex(8), r["id"])
+            done = "new password for admin " + r["userid"]
+        else:
+            q("DELETE FROM admins WHERE id=?", r["id"])
+            done = "deleted admin " + r["userid"]
+    else:
+        raise Bad("Unknown action")
+    log("owner", done); db().commit()
+    return jsonify(ok=True)
+
+@app.get("/owner")
+def owner_page():
+    return render_template("admin.html")
+
 @app.get("/admin")
 def admin_page():
     return render_template("admin.html")
@@ -899,6 +1031,8 @@ def admin_page():
 @app.get("/api/admin/backup")
 @admin_only
 def backup():
+    if session.get("aid"):
+        raise Bad("Only the owner or the main admin can download the backup.", 403)
     data = {t: [dict(r) for r in q("SELECT * FROM " + t).fetchall()]
             for t in ("users", "tx", "goals", "requests", "tickets", "knowledge", "settings", "logs")}
     for u in data["users"]:
@@ -912,8 +1046,6 @@ def backup():
 def admin_action():
     d = body()
     a = d.get("action")
-    def put(k, v):
-        q("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v)
     if a == "block":
         q("UPDATE users SET blocked=1-blocked WHERE id=?", int(d.get("id") or 0))
     elif a == "freeze":
@@ -939,7 +1071,7 @@ def admin_action():
         record(r["id"], "credit", amount, "Transfer", "From NEXA Admin (demo)")
     else:
         raise Bad("Unknown action")
-    log("admin", a); db().commit()
+    log(actor(), a); db().commit()
     return jsonify(ok=True)
 
 if __name__ == "__main__":

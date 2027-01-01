@@ -118,3 +118,4 @@ input[type=range]{padding:0;border:0;background:transparent;accent-color:#ee8b2d
 .dash .card .b small{font-size:clamp(6px,2.9cqw,8px)}
 .dash>.recent td:nth-child(4){white-space:nowrap}
 @media(min-width:601px) and (max-width:1100px){.dash>.recent table{min-width:0}.dash>.recent td:nth-child(3),.dash>.recent th:nth-child(3){display:none}}
+@media(max-width:600px){.nav{padding:8px 10px 8px 14px;gap:6px}.nav .logo{font-size:15px;letter-spacing:4px;padding:0}.nav .tools{flex:1;min-width:0;justify-content:flex-end;gap:5px}.nav .tools .btn{padding:7px 11px;font-size:12px}.nav .tools select{padding:6px;font-size:12px;max-width:96px}.nav .tools .icon{width:32px;height:32px;padding:0}}

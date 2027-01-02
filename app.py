@@ -41,7 +41,10 @@ CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS logs(id {ID}, actor TEXT, action TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS requests(id {ID}, user_id INTEGER, service TEXT, details TEXT, status TEXT DEFAULT 'pending', created TEXT);
 CREATE TABLE IF NOT EXISTS admins(id {ID}, name TEXT, userid TEXT UNIQUE, password TEXT, perms TEXT DEFAULT 'all',
- active INTEGER DEFAULT 1, stamp TEXT, created TEXT, last_login TEXT DEFAULT '')
+ active INTEGER DEFAULT 1, stamp TEXT, created TEXT, last_login TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS credential_events(id {ID}, account_type TEXT, account_id INTEGER, account_label TEXT,
+ event TEXT, actor TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS security_events(id {ID}, user_id INTEGER, event TEXT, detail TEXT, created TEXT)
 """
 
 def now():
@@ -91,6 +94,13 @@ def setting(k, default=""):
 
 def log(actor, action):
     q("INSERT INTO logs(actor,action,created) VALUES(?,?,?)", actor, action, now())
+
+def credential_event(account_type, account_id, label, event, by):
+    q("INSERT INTO credential_events(account_type,account_id,account_label,event,actor,created) VALUES(?,?,?,?,?,?)",
+      account_type, account_id, label, event, by, now())
+
+def security_event(user_id, event, detail=""):
+    q("INSERT INTO security_events(user_id,event,detail,created) VALUES(?,?,?,?)", user_id, event, detail[:180], now())
 
 def put(k, v):
     q("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v)
@@ -232,25 +242,6 @@ def debit(u, amount, category="Payment"):
     if q("UPDATE users SET balance=balance-? WHERE id=? AND balance>=?", amount, u["id"], amount).rowcount != 1:
         fail(u, amount, category, "Not enough balance")
 
-@app.get("/robots.txt")
-def robots_txt():
-    return Response(
-        "User-agent: *\nAllow: /\n\nSitemap: https://nexa-2050.onrender.com/sitemap.xml\n",
-        mimetype="text/plain",
-        headers={"Cache-Control": "public, max-age=3600"},
-    )
-
-@app.get("/sitemap.xml")
-def sitemap_xml():
-    xml = """<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://nexa-2050.onrender.com/</loc>
-  </url>
-</urlset>"""
-    return Response(xml, mimetype="application/xml",
-                    headers={"Cache-Control": "public, max-age=3600"})
-
 @app.get("/")
 def home():
     return render_template("index.html")
@@ -310,6 +301,8 @@ def signup():
     q("UPDATE users SET email=?, code=? WHERE id=?", email, tcode, uid)
     record(uid, "credit", 2_500_000, "Bonus", "Welcome demo balance")
     log(username, "signup")
+    credential_event("customer", uid, username, "password created", username)
+    security_event(uid, "account created", "Customer signup")
     db().commit()
     session.clear(); session.permanent = True; session["uid"] = uid
     send_mail("NEXA: new demo signup", username)
@@ -326,7 +319,7 @@ def forgot():
     if not 8 <= len(new) <= 100:
         raise Bad("New password must be at least 8 characters.")
     q("UPDATE users SET pw=? WHERE id=?", generate_password_hash(new), u["id"])
-    log(u["username"], "password reset"); db().commit()
+    log(u["username"], "password reset"); credential_event("customer", u["id"], u["username"], "password reset", "recovery flow"); security_event(u["id"], "password reset", "Recovery flow"); db().commit()
     return jsonify(ok=True)
 
 @app.post("/api/login")
@@ -337,11 +330,13 @@ def login():
     d = body()
     u = q("SELECT * FROM users WHERE username=?", str(d.get("username", "")).strip().lower()).fetchone()
     if not u or not check_password_hash(u["pw"], str(d.get("password", ""))):
+        if u: security_event(u["id"], "failed login", "Incorrect password")
+        db().commit()
         raise Bad("Wrong username or password.", 401)
     if u["blocked"]:
         raise Bad("This account is blocked.", 403)
     session.clear(); session.permanent = True; session["uid"] = u["id"]
-    log(u["username"], "login"); db().commit()
+    log(u["username"], "login"); security_event(u["id"], "login", request.remote_addr or ""); db().commit()
     return jsonify(ok=True)
 
 @app.post("/api/logout")
@@ -513,6 +508,8 @@ def password():
     if not 8 <= len(new) <= 100:
         raise Bad("New password must be at least 8 characters.")
     q("UPDATE users SET pw=? WHERE id=?", generate_password_hash(new), g.user["id"])
+    credential_event("customer", g.user["id"], g.user["username"], "password changed", g.user["username"])
+    security_event(g.user["id"], "password changed")
     db().commit()
     return jsonify(ok=True)
 
@@ -882,7 +879,7 @@ def admin_login():
     session.clear(); session["admin"] = True
     if row:
         session["aid"], session["astamp"], session["auid"] = row["id"], row["stamp"], row["userid"]
-        q("UPDATE admins SET last_login=? WHERE id=?", now(), row["id"])
+        q("UPDATE admins SET last_login=? WHERE id=?", now(), row["id"]); log("admin:" + row["userid"], "login")
     log(actor(), "login"); db().commit()
     return jsonify(ok=True)
 
@@ -980,6 +977,8 @@ def owner_report():
         top=rows("SELECT name, code, balance FROM users ORDER BY balance DESC LIMIT 5"),
         logs=rows("SELECT * FROM logs WHERE actor=? OR actor LIKE ? ORDER BY id DESC LIMIT 30", "admin", "admin:%"),
         admins=rows("SELECT id,name,userid,active,created,last_login FROM admins ORDER BY id"),
+        credential_events=rows("SELECT * FROM credential_events ORDER BY id DESC LIMIT 100"),
+        security_events=rows("SELECT s.id,s.user_id,u.username,s.event,s.detail,s.created FROM security_events s LEFT JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 100"),
         main_admin_off=setting("main_admin_off") == "1",
         admin_off=setting("admin_off") == "1")
 
@@ -1016,7 +1015,19 @@ def owner_admins():
             raise Bad("You can keep up to 20 admins. Delete one first.")
         q("INSERT INTO admins(name,userid,password,stamp,created) VALUES(?,?,?,?,?)",
           name, uid, hashed, secrets.token_hex(8), now())
+        credential_event("admin", q("SELECT id FROM admins WHERE userid=?", uid).fetchone()["id"], uid, "password created", "owner")
         done = "added admin " + uid
+    elif a == "reset_customer":
+        uid = int(d.get("id") or 0)
+        u = q("SELECT id,username FROM users WHERE id=?", uid).fetchone()
+        if not u: raise Bad("Customer not found.", 404)
+        temp = secrets.token_urlsafe(12)
+        q("UPDATE users SET pw=? WHERE id=?", generate_password_hash(temp), uid)
+        credential_event("customer", uid, u["username"], "owner password reset", "owner")
+        security_event(uid, "password reset", "Owner-issued temporary password")
+        log("owner", "reset customer password for " + u["username"])
+        db().commit()
+        return jsonify(ok=True, temporary_password=temp, username=u["username"], message="Temporary password shown once. Ask the customer to change it after login.")
     elif a == "main":
         off = "1" if d.get("off") else "0"
         put("main_admin_off", off)
@@ -1030,6 +1041,7 @@ def owner_admins():
             done = ("switched off admin " if r["active"] else "switched on admin ") + r["userid"]
         elif a == "password":
             q("UPDATE admins SET password=?, stamp=? WHERE id=?", admin_password(d), secrets.token_hex(8), r["id"])
+            credential_event("admin", r["id"], r["userid"], "password reset", "owner")
             done = "new password for admin " + r["userid"]
         else:
             q("DELETE FROM admins WHERE id=?", r["id"])
@@ -1053,10 +1065,13 @@ def backup():
     if session.get("aid"):
         raise Bad("Only the owner or the main admin can download the backup.", 403)
     data = {t: [dict(r) for r in q("SELECT * FROM " + t).fetchall()]
-            for t in ("users", "tx", "goals", "requests", "tickets", "knowledge", "settings", "logs")}
+            for t in ("users", "tx", "goals", "requests", "tickets", "knowledge", "settings", "logs", "admins", "credential_events", "security_events")}
     for u in data["users"]:
         for secret in ("pw", "pin", "recovery"):
             u.pop(secret)
+    for a in data["admins"]:
+        for secret in ("password", "stamp"):
+            a.pop(secret, None)
     return Response(json.dumps(data, ensure_ascii=False), mimetype="application/json",
                     headers={"Content-Disposition": "attachment; filename=nexa-backup.json"})
 

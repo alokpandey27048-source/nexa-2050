@@ -24,3 +24,13 @@ Owner (`/owner`) controls admins. Admins (`/admin`) control customers.
 
 ## Owner panel
 Open `/owner`. Set `OWNER_PASSWORD` on the server first (10+ characters, different from `ADMIN_PASSWORD`).
+
+## NEXA 2050 security and owner-centre upgrade
+- The Owner portal now includes **Accounts & Security** with customer/admin account metadata, account status, credential-change events, and recent customer security events.
+- Owner can issue a one-time temporary password reset for a customer. The temporary password is returned once in the reset response; it is not stored in readable form. Share it with the customer through a private channel and ask them to change it after signing in.
+- Customer and admin passwords remain one-way password hashes. The Owner portal never displays original passwords or password hashes. Password history means event history (created/changed/reset), not old password values.
+- Main admin password is configured in Render as `ADMIN_PASSWORD`; it is intentionally not retrievable from the application or database. Rotate it in Render Environment.
+- New `credential_events` and `security_events` tables are created automatically on startup. Existing tables and customer records are not dropped or rewritten.
+- Customer dashboard adds Rewards (calculated from recorded demo cashback) and Reports (statement export and summary).
+
+Before deploying to an existing production database, download the current owner/main-admin backup and confirm the Render `DATABASE_URL` remains unchanged. This package has not been tested against your live Neon database.
